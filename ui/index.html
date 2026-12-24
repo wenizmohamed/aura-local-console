@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AURA Local Console</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 880px; padding: 0 1rem; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+  .sub { color: #555; margin-top: 0; }
+  #demo-banner { display: none; background: #fff3cd; border: 1px solid #d9a400; padding: 0.6rem 0.9rem; border-radius: 6px; font-weight: 600; }
+  #status { font-size: 0.9rem; color: #555; }
+  #status .ok { color: #137333; font-weight: 600; }
+  #status .bad { color: #b3261e; font-weight: 600; }
+  textarea, input[type=text] { width: 100%; box-sizing: border-box; padding: 0.5rem; font: inherit; }
+  button { padding: 0.55rem 1.2rem; font: inherit; cursor: pointer; margin-top: 0.5rem; }
+  #feed { margin-top: 1.5rem; }
+  .event { border-left: 3px solid #ccc; padding: 0.4rem 0.8rem; margin: 0.5rem 0; background: #fafafa; }
+  .event.call_end { border-color: #137333; }
+  .event.revision_start, .event.revision_end { border-color: #d9a400; background: #fffbe6; }
+  .event.error { border-color: #b3261e; background: #fdecea; }
+  .meta { font-size: 0.82rem; color: #666; }
+  .content { white-space: pre-wrap; font-size: 0.92rem; margin-top: 0.3rem; }
+  #deliverable-wrap { display: none; margin-top: 2rem; }
+  #deliverable { white-space: pre-wrap; background: #f4f8f4; border: 1px solid #137333; border-radius: 6px; padding: 1rem; }
+</style>
+</head>
+<body>
+<h1>AURA Local Console</h1>
+<p class="sub">Five agents, one local model, zero cloud calls. Orchestrator, researcher, builder, verifier, critic.</p>
+<div id="demo-banner">DEMO MODE: this run uses a stubbed local model endpoint with canned responses. It is not a real Lemonade server and not a real model.</div>
+<p id="status">Checking model endpoint...</p>
+
+<label for="task"><strong>Task</strong></label>
+<input type="text" id="task" placeholder="Draft a one-page project plan for a client who wants a voice receptionist, with milestones and risks">
+<label for="material"><strong>Working material (optional)</strong></label>
+<textarea id="material" rows="3" placeholder="Paste any source text the researcher should condense. No web access is used."></textarea>
+<button id="run">Run the five agents</button>
+
+<div id="feed"></div>
+
+<div id="deliverable-wrap">
+  <h2>Final deliverable</h2>
+  <div id="deliverable"></div>
+  <p><a id="trace-link" href="#" target="_blank">Download the full Markdown trace</a></p>
+</div>
+
+<script>
+const feed = document.getElementById('feed');
+const statusEl = document.getElementById('status');
+
+fetch('/health').then(r => r.json()).then(h => {
+  if (h.demo) document.getElementById('demo-banner').style.display = 'block';
+  statusEl.innerHTML = h.lemonade_ok
+    ? 'Model endpoint: <span class="ok">reachable</span> at ' + h.base_url + ' (model: ' + h.model + ')' + (h.demo ? ' [stub]' : ' — all inference is local')
+    : 'Model endpoint: <span class="bad">not reachable</span> at ' + h.base_url + '. Start Lemonade, or run this console with --demo.';
+}).catch(() => { statusEl.textContent = 'Could not check the model endpoint.'; });
+
+function addEvent(ev) {
+  const div = document.createElement('div');
+  div.className = 'event ' + ev.type;
+  let title = ev.type;
+  if (ev.agent) title = ev.agent + (ev.step ? ' (step ' + ev.step + ')' : '');
+  let meta = 't+' + ev.t + 's';
+  if (ev.type === 'call_end') meta += ' | ' + ev.latency_ms + ' ms | ' + ev.prompt_tokens + ' prompt + ' + ev.completion_tokens + ' completion tokens';
+  if (ev.type === 'plan') meta += ' | ' + ev.steps.length + ' steps: ' + ev.steps.join(' ; ');
+  if (ev.type === 'revision_start') meta += ' | ' + ev.feedback;
+  if (ev.type === 'revision_end') meta += ' | passed=' + ev.passed + ', score=' + ev.score;
+  div.innerHTML = '<strong></strong> <span class="meta"></span>';
+  div.querySelector('strong').textContent = title;
+  div.querySelector('.meta').textContent = meta;
+  if (ev.type === 'call_end' && ev.content) {
+    const c = document.createElement('div');
+    c.className = 'content';
+    c.textContent = ev.content;
+    div.appendChild(c);
+  }
+  if (ev.type === 'error') div.querySelector('.meta').textContent = ev.message;
+  feed.appendChild(div);
+}
+
+document.getElementById('run').addEventListener('click', async () => {
+  const task = document.getElementById('task').value.trim();
+  const material = document.getElementById('material').value;
+  if (!task) { alert('Enter a task first.'); return; }
+  feed.innerHTML = '';
+  document.getElementById('deliverable-wrap').style.display = 'none';
+  const resp = await fetch('/run', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({task: task, material: material})
+  });
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const part = await reader.read();
+    if (part.done) break;
+    buf += decoder.decode(part.value, {stream: true});
+    let idx;
+    while ((idx = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
+      if (!chunk.startsWith('data:')) continue;
+      const ev = JSON.parse(chunk.slice(5));
+      if (ev.type === 'done') {
+        document.getElementById('deliverable').textContent = ev.deliverable;
+        document.getElementById('trace-link').href = '/runs/' + ev.run_id;
+        document.getElementById('deliverable-wrap').style.display = 'block';
+      } else {
+        addEvent(ev);
+      }
+    }
+  }
+});
+</script>
+</body>
+</html>
